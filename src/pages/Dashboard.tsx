@@ -115,6 +115,7 @@ export default function Dashboard() {
 
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [threshold, setThreshold] = useState<number>(20)
   const [activeTab, setActiveTab] = useState<'low_stock' | 'expiring'>('low_stock')
@@ -156,8 +157,11 @@ export default function Dashboard() {
     try {
       const res = await get<DashboardData>(`/reports/dashboard?threshold=${currentThreshold}`)
       setData(res)
-    } catch {
-      toast.error('Failed to load dashboard inventory data')
+      setLoadError(null)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load dashboard inventory data'
+      setLoadError(message)
+      toast.error(message)
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -307,8 +311,19 @@ export default function Dashboard() {
 
   if (!data) {
     return (
-      <div className="flex items-center justify-center h-96 text-gray-500">
-        No dashboard data available
+      <div role="alert" className="flex h-96 flex-col items-center justify-center gap-3 text-gray-600">
+        <p>{loadError || 'No dashboard data available'}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setRefreshing(true)
+            fetchDashboard(threshold)
+          }}
+          disabled={refreshing}
+          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+        >
+          {refreshing ? 'Retrying...' : 'Try again'}
+        </button>
       </div>
     )
   }

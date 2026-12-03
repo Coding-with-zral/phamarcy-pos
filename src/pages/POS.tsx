@@ -189,8 +189,8 @@ const POS: React.FC = () => {
       return;
     }
     try {
-      const res = await get<Prescription[]>(`/prescriptions?search=${encodeURIComponent(query)}`);
-      setPrescriptionResults(Array.isArray(res) ? res : (res as any).data || []);
+      const res = await get<Prescription[] | { prescriptions: Prescription[] }>(`/prescriptions?search=${encodeURIComponent(query)}`);
+      setPrescriptionResults(Array.isArray(res) ? res : res.prescriptions);
       setShowPrescriptionDropdown(true);
     } catch (err) {
       // silent

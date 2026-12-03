@@ -11,38 +11,81 @@ export async function reportRoutes(request, env, path, db) {
     const today = new Date().toISOString().split('T')[0];
     const threshold = parseInt(searchParams.get('threshold')) || 20;
 
-    const todaySales = await first(
-      db,
-      `SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
-       FROM sales WHERE status = 'completed' AND DATE(created_at) = ?`,
-      [today]
-    );
-    const totalSales = await first(
-      db,
-      `SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
-       FROM sales WHERE status = 'completed'`
-    );
-    const totalCustomers = await first(db, 'SELECT COUNT(*) as count FROM customers WHERE is_active = 1');
-    const totalMedicines = await first(db, 'SELECT COUNT(*) as count FROM medicines WHERE is_active = 1');
-
-    // Accurate low stock query:
-    const lowStockMedicines = await all(
-      db,
-      `SELECT m.id, m.brand_name, m.generic_name, m.strength, m.dosage_form, m.unit,
-              m.default_selling_price as unit_price, m.purchase_price, m.barcode,
-              mc.name as category_name,
-              s.name as supplier_name, s.phone as supplier_phone, s.id as supplier_id,
-              COALESCE(SUM(b.quantity), 0) as total_stock
-       FROM medicines m
-       LEFT JOIN medicine_categories mc ON mc.id = m.category_id
-       LEFT JOIN suppliers s ON s.id = m.supplier_id
-       LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0
-       WHERE m.is_active = 1
-       GROUP BY m.id
-       HAVING total_stock <= ?
-       ORDER BY total_stock ASC`,
-      [threshold]
-    );
+    const [
+      todaySales,
+      totalSales,
+      totalCustomers,
+      totalMedicines,
+      lowStockMedicines,
+      expiringBatches,
+      recentSales,
+      topMedicines,
+    ] = await Promise.all([
+      first(
+        db,
+        `SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
+         FROM sales WHERE status = 'completed' AND DATE(created_at) = ?`,
+        [today]
+      ),
+      first(
+        db,
+        `SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
+         FROM sales WHERE status = 'completed'`
+      ),
+      first(db, 'SELECT COUNT(*) as count FROM customers WHERE is_active = 1'),
+      first(db, 'SELECT COUNT(*) as count FROM medicines WHERE is_active = 1'),
+      all(
+        db,
+        `SELECT m.id, m.brand_name, m.generic_name, m.strength, m.dosage_form, m.unit,
+                m.default_selling_price as unit_price, m.purchase_price, m.barcode,
+                mc.name as category_name,
+                s.name as supplier_name, s.phone as supplier_phone, s.id as supplier_id,
+                COALESCE(SUM(b.quantity), 0) as total_stock
+         FROM medicines m
+         LEFT JOIN medicine_categories mc ON mc.id = m.category_id
+         LEFT JOIN suppliers s ON s.id = m.supplier_id
+         LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0
+         WHERE m.is_active = 1
+         GROUP BY m.id
+         HAVING total_stock <= ?
+         ORDER BY total_stock ASC`,
+        [threshold]
+      ),
+      all(
+        db,
+        `SELECT b.id, b.batch_number, b.quantity, b.expiry_date,
+                m.id as medicine_id, m.brand_name, m.generic_name, m.strength,
+                s.name as supplier_name,
+                CAST(julianday(b.expiry_date) - julianday('now') as INTEGER) as days_to_expiry
+         FROM batches b
+         JOIN medicines m ON m.id = b.medicine_id
+         LEFT JOIN suppliers s ON s.id = b.supplier_id
+         WHERE b.quantity > 0 AND m.is_active = 1
+         AND b.expiry_date <= date('now', '+90 days')
+         ORDER BY b.expiry_date ASC
+         LIMIT 10`
+      ),
+      all(
+        db,
+        `SELECT s.*, u.full_name as user_name
+         FROM sales s
+         LEFT JOIN users u ON u.id = s.user_id
+         WHERE s.status = 'completed'
+         ORDER BY s.created_at DESC
+         LIMIT 5`
+      ),
+      all(
+        db,
+        `SELECT m.brand_name, SUM(si.quantity) as total_sold, SUM(si.subtotal) as revenue
+         FROM sale_items si
+         JOIN medicines m ON m.id = si.medicine_id
+         JOIN sales s ON s.id = si.sale_id
+         WHERE s.status = 'completed'
+         GROUP BY m.id
+         ORDER BY total_sold DESC
+         LIMIT 5`
+      ),
+    ]);
 
     const outOfStockCount = lowStockMedicines.filter(m => m.total_stock <= 0).length;
     const criticalCount = lowStockMedicines.filter(m => m.total_stock > 0 && m.total_stock <= 5).length;
@@ -64,44 +107,7 @@ export async function reportRoutes(request, env, path, db) {
       };
     });
 
-    const expiringBatches = await all(
-      db,
-      `SELECT b.id, b.batch_number, b.quantity, b.expiry_date,
-              m.id as medicine_id, m.brand_name, m.generic_name, m.strength,
-              s.name as supplier_name,
-              CAST(julianday(b.expiry_date) - julianday('now') as INTEGER) as days_to_expiry
-       FROM batches b
-       JOIN medicines m ON m.id = b.medicine_id
-       LEFT JOIN suppliers s ON s.id = b.supplier_id
-       WHERE b.quantity > 0 AND m.is_active = 1
-       AND b.expiry_date <= date('now', '+90 days')
-       ORDER BY b.expiry_date ASC
-       LIMIT 10`
-    );
-
     const expiringSoonCount = expiringBatches.length;
-
-    const recentSales = await all(
-      db,
-      `SELECT s.*, u.full_name as user_name
-       FROM sales s
-       LEFT JOIN users u ON u.id = s.user_id
-       WHERE s.status = 'completed'
-       ORDER BY s.created_at DESC
-       LIMIT 5`
-    );
-
-    const topMedicines = await all(
-      db,
-      `SELECT m.brand_name, SUM(si.quantity) as total_sold, SUM(si.subtotal) as revenue
-       FROM sale_items si
-       JOIN medicines m ON m.id = si.medicine_id
-       JOIN sales s ON s.id = si.sale_id
-       WHERE s.status = 'completed'
-       GROUP BY m.id
-       ORDER BY total_sold DESC
-       LIMIT 5`
-    );
 
     return json({
       today: {

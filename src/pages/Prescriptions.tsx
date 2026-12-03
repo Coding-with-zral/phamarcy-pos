@@ -94,6 +94,7 @@ const tabs: { key: TabKey; label: string }[] = [
 export default function Prescriptions() {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [activeTab, setActiveTab] = useState<TabKey>('all')
   const [showFormModal, setShowFormModal] = useState(false)
@@ -113,10 +114,17 @@ export default function Prescriptions() {
   const fetchPrescriptions = useCallback(async () => {
     try {
       setLoading(true)
-      const res = await get<Prescription[]>('/prescriptions')
-      setPrescriptions(res)
-    } catch {
-      toast.error('Failed to load prescriptions')
+      setLoadError(null)
+      const res = await get<Prescription[] | { prescriptions: Prescription[] }>('/prescriptions')
+      const list = Array.isArray(res) ? res : res.prescriptions
+      if (!Array.isArray(list)) {
+        throw new Error('The prescriptions response was invalid')
+      }
+      setPrescriptions(list)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load prescriptions'
+      setLoadError(message)
+      toast.error(message)
     } finally {
       setLoading(false)
     }
@@ -129,19 +137,19 @@ export default function Prescriptions() {
   const filtered = prescriptions.filter((p) => {
     const matchesSearch =
       (p.customer_name || '').toLowerCase().includes(search.toLowerCase()) ||
-      p.doctor_name.toLowerCase().includes(search.toLowerCase()) ||
+      (p.doctor_name || '').toLowerCase().includes(search.toLowerCase()) ||
       String(p.id).includes(search)
     const matchesTab =
       activeTab === 'all' ||
-      p.status.toLowerCase() === activeTab
+      (p.status || '').toLowerCase() === activeTab
     return matchesSearch && matchesTab
   })
 
   const tabCounts = {
     all: prescriptions.length,
-    active: prescriptions.filter((p) => p.status.toLowerCase() === 'active').length,
-    dispensed: prescriptions.filter((p) => p.status.toLowerCase() === 'dispensed').length,
-    expired: prescriptions.filter((p) => p.status.toLowerCase() === 'expired').length,
+    active: prescriptions.filter((p) => (p.status || '').toLowerCase() === 'active').length,
+    dispensed: prescriptions.filter((p) => (p.status || '').toLowerCase() === 'dispensed').length,
+    expired: prescriptions.filter((p) => (p.status || '').toLowerCase() === 'expired').length,
   }
 
   const searchCustomers = async (query: string) => {
@@ -284,8 +292,8 @@ export default function Prescriptions() {
     }
   }
 
-  const getStatusBadge = (status: string) => {
-    const lower = status.toLowerCase()
+  const getStatusBadge = (status: string | null | undefined) => {
+    const lower = (status || 'unknown').toLowerCase()
     if (lower === 'active') {
       return (
         <span className="inline-flex items-center gap-1 text-xs font-medium bg-green-100 text-green-700 px-2 py-0.5 rounded-full">
@@ -368,6 +376,17 @@ export default function Prescriptions() {
         <div className="flex items-center justify-center h-64">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600" />
         </div>
+      ) : loadError ? (
+        <div role="alert" className="text-center py-12 rounded-xl border border-red-200 bg-red-50 text-red-700">
+          <p className="text-sm">{loadError}</p>
+          <button
+            type="button"
+            onClick={fetchPrescriptions}
+            className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+          >
+            Try again
+          </button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="text-center py-12 text-gray-500">
           <FileText className="w-12 h-12 mx-auto mb-3 text-gray-300" />
@@ -418,7 +437,7 @@ export default function Prescriptions() {
                           >
                             <Eye className="w-4 h-4" />
                           </button>
-                          {rx.status.toLowerCase() === 'active' && (
+                          {(rx.status || '').toLowerCase() === 'active' && (
                             <button
                               onClick={() => markDispensed(rx.id)}
                               disabled={dispensing}
@@ -476,7 +495,7 @@ export default function Prescriptions() {
                   >
                     <Eye className="w-4 h-4" /> View
                   </button>
-                  {rx.status.toLowerCase() === 'active' && (
+                  {(rx.status || '').toLowerCase() === 'active' && (
                     <button
                       onClick={() => markDispensed(rx.id)}
                       disabled={dispensing}
@@ -916,7 +935,7 @@ export default function Prescriptions() {
                 )}
 
                 <div className="flex items-center gap-3 pt-3 border-t border-gray-200">
-                  {selectedPrescription.status.toLowerCase() === 'active' && (
+                  {(selectedPrescription.status || '').toLowerCase() === 'active' && (
                     <>
                       <button
                         onClick={() => markDispensed(selectedPrescription.id)}
@@ -934,7 +953,7 @@ export default function Prescriptions() {
                       </a>
                     </>
                   )}
-                  {selectedPrescription.status.toLowerCase() !== 'active' && (
+                  {(selectedPrescription.status || '').toLowerCase() !== 'active' && (
                     <button
                       onClick={() => setShowDetailModal(false)}
                       className="w-full px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
