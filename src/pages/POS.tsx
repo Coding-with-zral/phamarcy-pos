@@ -92,6 +92,7 @@ const POS: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [amountPaid, setAmountPaid] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [openShift, setOpenShift] = useState<any>(null);
 
   // Sale result modal
   const [saleResult, setSaleResult] = useState<SaleResult | null>(null);
@@ -101,6 +102,47 @@ const POS: React.FC = () => {
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const vatRate = 0.16; // 16% VAT
+
+  useEffect(() => {
+    get<any>('/pos/shift/current')
+      .then(setOpenShift)
+      .catch(() => setOpenShift(null));
+  }, []);
+
+  const openCashierShift = async () => {
+    const input = window.prompt('Opening cash float (KSh)', '0');
+    if (input === null) return;
+    const openingFloat = Number(input);
+    if (!Number.isFinite(openingFloat) || openingFloat < 0) {
+      toast.error('Enter a valid opening float');
+      return;
+    }
+    try {
+      const shift = await post<any>('/pos/shift/open', { opening_float: openingFloat, branch_id: 1 });
+      setOpenShift(shift);
+      toast.success('Cashier shift opened');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to open shift');
+    }
+  };
+
+  const closeCashierShift = async () => {
+    const input = window.prompt('Counted closing cash (KSh)', '0');
+    if (input === null) return;
+    const closingCash = Number(input);
+    if (!Number.isFinite(closingCash) || closingCash < 0) {
+      toast.error('Enter a valid closing cash amount');
+      return;
+    }
+    try {
+      const shift = await post<any>('/pos/shift/close', { closing_cash: closingCash });
+      setOpenShift(null);
+      const difference = Number(shift.difference) || 0;
+      toast.success(difference === 0 ? 'Shift closed and reconciled' : `Shift closed with variance: KSh ${difference.toLocaleString('en-KE')}`);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to close shift');
+    }
+  };
 
   // Fetch categories
   useEffect(() => {
@@ -433,9 +475,26 @@ const POS: React.FC = () => {
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="bg-white border-b border-gray-200 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <ShoppingCart className="text-blue-600" size={24} />
-            <h1 className="text-xl font-bold text-gray-900">Point of Sale</h1>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <ShoppingCart className="text-blue-600" size={24} />
+              <h1 className="text-xl font-bold text-gray-900">Point of Sale</h1>
+            </div>
+            {openShift ? (
+              <button
+                onClick={closeCashierShift}
+                className="px-3 py-2 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-sm font-medium hover:bg-amber-100"
+              >
+                Close Shift
+              </button>
+            ) : (
+              <button
+                onClick={openCashierShift}
+                className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700"
+              >
+                Open Shift
+              </button>
+            )}
           </div>
         </div>
 

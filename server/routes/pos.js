@@ -31,10 +31,16 @@ export async function posRoutes(request, env, path, db) {
         return json({ error: `Medicine ${item.medicine_id} not found` }, 404);
       }
 
+      const branchId = item.branch_id || branch_id || 1;
       const batches = await all(
         db,
-        'SELECT id, selling_price, expiry_date, quantity FROM batches WHERE medicine_id = ? AND quantity > 0 ORDER BY expiry_date ASC',
-        [item.medicine_id]
+        `SELECT id, selling_price, expiry_date, quantity
+         FROM batches
+         WHERE medicine_id = ? AND quantity > 0
+           AND expiry_date >= date('now')
+           AND (branch_id = ? OR branch_id IS NULL)
+         ORDER BY expiry_date ASC, id ASC`,
+        [item.medicine_id, branchId]
       );
 
       let remainingQty = item.quantity;
@@ -151,6 +157,119 @@ export async function posRoutes(request, env, path, db) {
     );
 
     return json({ ...sale, invoice_number: invoiceNumber, payment_reference: paymentRef, items: fullItems }, 201);
+  }
+
+  if (method === 'POST' && segment === 'shift' && parts[1] === 'open') {
+    const authUser = await authenticate(request, env);
+    if (!authUser) return json({ error: 'Unauthorized' }, 401);
+    const body = await request.json().catch(() => ({}));
+    const openShift = await first(
+      db,
+      `SELECT * FROM cashier_shifts WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`,
+      [authUser.id]
+    );
+    if (openShift) return json({ error: 'An open shift already exists', shift: openShift }, 409);
+
+    const now = new Date().toISOString();
+    const info = await run(
+      db,
+      `INSERT INTO cashier_shifts (user_id, branch_id, opening_float, status, opened_at)
+       VALUES (?, ?, ?, 'open', ?)`,
+      [authUser.id, body.branch_id || 1, Number(body.opening_float) || 0, now]
+    );
+    const shift = await first(db, 'SELECT * FROM cashier_shifts WHERE id = ?', [info.lastInsertRowid]);
+    return json(shift, 201);
+  }
+
+  if (method === 'POST' && segment === 'shift' && parts[1] === 'close') {
+    const authUser = await authenticate(request, env);
+    if (!authUser) return json({ error: 'Unauthorized' }, 401);
+    const body = await request.json().catch(() => ({}));
+    const shift = await first(
+      db,
+      `SELECT * FROM cashier_shifts WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`,
+      [authUser.id]
+    );
+    if (!shift) return json({ error: 'No open shift found' }, 404);
+
+    const cashSales = await first(
+      db,
+      `SELECT COALESCE(SUM(amount_paid), 0) AS total
+       FROM sales
+       WHERE status = 'completed' AND user_id = ?
+         AND payment_method = 'cash'
+         AND created_at >= ?`,
+      [authUser.id, shift.opened_at]
+    );
+    const expectedCash = Number(shift.opening_float) + Number(cashSales?.total || 0);
+    const closingCash = Number(body.closing_cash);
+    if (!Number.isFinite(closingCash)) return json({ error: 'closing_cash is required' }, 400);
+    const difference = closingCash - expectedCash;
+    const now = new Date().toISOString();
+    await run(
+      db,
+      `UPDATE cashier_shifts
+       SET closing_cash = ?, expected_cash = ?, difference = ?, status = 'closed',
+           closed_at = ?, notes = ?
+       WHERE id = ?`,
+      [closingCash, expectedCash, difference, now, body.notes || null, shift.id]
+    );
+    const closed = await first(db, 'SELECT * FROM cashier_shifts WHERE id = ?', [shift.id]);
+    return json(closed);
+  }
+
+  if (method === 'GET' && segment === 'shift' && parts[1] === 'current') {
+    const authUser = await authenticate(request, env);
+    if (!authUser) return json({ error: 'Unauthorized' }, 401);
+    const shift = await first(
+      db,
+      `SELECT * FROM cashier_shifts WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`,
+      [authUser.id]
+    );
+    return json(shift || null);
+  }
+
+  if (method === 'GET' && segment === 'till-reconciliation') {
+    const authUser = await authenticate(request, env);
+    if (!authUser) return json({ error: 'Unauthorized' }, 401);
+    const date = searchParams.get('date') || new Date().toISOString().split('T')[0];
+    const branchId = searchParams.get('branch_id');
+    let branchClause = '';
+    const params = [date];
+    if (branchId) {
+      branchClause = ' AND branch_id = ?';
+      params.push(parseInt(branchId));
+    }
+    const methods = await all(
+      db,
+      `SELECT payment_method, COUNT(*) AS transaction_count,
+              COALESCE(SUM(total_amount), 0) AS sales_total,
+              COALESCE(SUM(amount_paid), 0) AS amount_received
+       FROM sales
+       WHERE status = 'completed' AND DATE(created_at) = ?${branchClause}
+       GROUP BY payment_method
+       ORDER BY payment_method`,
+      params
+    );
+    const totals = await first(
+      db,
+      `SELECT COALESCE(SUM(total_amount), 0) AS sales_total,
+              COALESCE(SUM(discount_amount), 0) AS discounts,
+              COALESCE(SUM(vat_amount), 0) AS vat
+       FROM sales
+       WHERE status = 'completed' AND DATE(created_at) = ?${branchClause}`,
+      params
+    );
+    const shifts = await all(
+      db,
+      `SELECT cs.*, u.full_name AS cashier_name
+       FROM cashier_shifts cs
+       LEFT JOIN users u ON u.id = cs.user_id
+       WHERE DATE(cs.opened_at) = ?${branchId ? ' AND cs.branch_id = ?' : ''}
+       ORDER BY cs.opened_at DESC`,
+      branchId ? [date, parseInt(branchId)] : [date]
+    );
+    return json({ date, methods, totals: totals || {}, shifts });
   }
 
   if (method === 'GET' && segment === 'sales') {

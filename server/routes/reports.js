@@ -311,6 +311,149 @@ export async function reportRoutes(request, env, path, db) {
     });
   }
 
+  if (method === 'GET' && segment === 'profit-report') {
+    const startDate = searchParams.get('start_date') || new Date().toISOString().split('T')[0];
+    const endDate = searchParams.get('end_date') || startDate;
+    const branchId = searchParams.get('branch_id');
+    const branchClause = branchId ? ' AND s.branch_id = ?' : '';
+    const params = [startDate, endDate];
+    if (branchId) params.push(parseInt(branchId));
+
+    const byMedicine = await all(
+      db,
+      `SELECT m.id AS medicine_id, m.brand_name,
+              SUM(si.quantity) AS quantity_sold,
+              SUM(si.subtotal) AS revenue,
+              SUM(si.quantity * b.purchase_price) AS cost,
+              SUM(si.subtotal - (si.quantity * b.purchase_price)) AS profit
+       FROM sale_items si
+       JOIN sales s ON s.id = si.sale_id
+       JOIN medicines m ON m.id = si.medicine_id
+       LEFT JOIN batches b ON b.id = si.batch_id
+       WHERE s.status = 'completed'
+         AND DATE(s.created_at) BETWEEN ? AND ?${branchClause}
+       GROUP BY m.id
+       ORDER BY profit DESC`,
+      params
+    );
+    const byBatch = await all(
+      db,
+      `SELECT b.id AS batch_id, b.batch_number, m.brand_name,
+              SUM(si.quantity) AS quantity_sold,
+              SUM(si.subtotal) AS revenue,
+              SUM(si.quantity * b.purchase_price) AS cost,
+              SUM(si.subtotal - (si.quantity * b.purchase_price)) AS profit
+       FROM sale_items si
+       JOIN sales s ON s.id = si.sale_id
+       JOIN batches b ON b.id = si.batch_id
+       JOIN medicines m ON m.id = si.medicine_id
+       WHERE s.status = 'completed'
+         AND DATE(s.created_at) BETWEEN ? AND ?${branchClause}
+       GROUP BY b.id
+       ORDER BY profit DESC`,
+      params
+    );
+    return json({ start_date: startDate, end_date: endDate, by_medicine: byMedicine, by_batch: byBatch });
+  }
+
+  if (method === 'GET' && segment === 'purchase-recommendations') {
+    const branchId = searchParams.get('branch_id');
+    const threshold = parseInt(searchParams.get('threshold')) || 10;
+    const branchClause = branchId ? ' AND (b.branch_id = ? OR b.branch_id IS NULL)' : '';
+    const params = [];
+    if (branchId) params.push(parseInt(branchId));
+
+    const items = await all(
+      db,
+      `SELECT m.id, m.brand_name, m.barcode, m.purchase_price,
+              m.default_selling_price, m.reorder_level,
+              COALESCE(SUM(b.quantity), 0) AS current_stock,
+              COALESCE((
+                SELECT SUM(si.quantity) FROM sale_items si
+                JOIN sales s ON s.id = si.sale_id
+                WHERE si.medicine_id = m.id
+                  AND s.status = 'completed'
+                  AND s.created_at >= date('now', '-30 days')
+              ), 0) AS sold_last_30_days
+       FROM medicines m
+       LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0${branchClause}
+       WHERE m.is_active = 1
+       GROUP BY m.id
+       HAVING current_stock <= CASE WHEN COALESCE(m.reorder_level, 0) > 0 THEN m.reorder_level ELSE ? END
+       ORDER BY current_stock ASC, sold_last_30_days DESC`,
+      branchId ? [parseInt(branchId), threshold] : [threshold]
+    );
+    const recommendations = items.map(item => {
+      const stock = Number(item.current_stock) || 0;
+      const targetStock = Math.max(Number(item.reorder_level) || threshold, Number(item.sold_last_30_days) || 0);
+      const suggestedQuantity = Math.max(0, targetStock - stock);
+      const unitCost = Number(item.purchase_price) || Number(item.default_selling_price) * 0.65;
+      return {
+        ...item,
+        target_stock: targetStock,
+        suggested_quantity: suggestedQuantity,
+        estimated_cost: suggestedQuantity * unitCost,
+        urgency: stock <= 0 ? 'out_of_stock' : stock <= 5 ? 'critical' : 'low',
+      };
+    });
+    return json(recommendations);
+  }
+
+  if (method === 'GET' && segment === 'export') {
+    const report = searchParams.get('report') || 'sales';
+    const startDate = searchParams.get('start_date');
+    const endDate = searchParams.get('end_date');
+    const branchId = searchParams.get('branch_id');
+    let rows = [];
+    let headers = [];
+    if (report === 'inventory') {
+      let sql = `SELECT b.branch_id, m.brand_name, b.batch_number, b.quantity,
+                        b.purchase_price, b.selling_price, b.expiry_date
+                 FROM batches b JOIN medicines m ON m.id = b.medicine_id
+                 WHERE b.quantity > 0`;
+      const params = [];
+      if (branchId) { sql += ' AND b.branch_id = ?'; params.push(parseInt(branchId)); }
+      sql += ' ORDER BY b.expiry_date';
+      rows = await all(db, sql, params);
+      headers = ['branch_id','brand_name','batch_number','quantity','purchase_price','selling_price','expiry_date'];
+    } else if (report === 'profit') {
+      let sql = `SELECT m.brand_name, SUM(si.quantity) quantity_sold,
+                        SUM(si.subtotal) revenue,
+                        SUM(si.quantity * b.purchase_price) cost,
+                        SUM(si.subtotal - si.quantity * b.purchase_price) profit
+                 FROM sale_items si JOIN sales s ON s.id=si.sale_id
+                 JOIN medicines m ON m.id=si.medicine_id LEFT JOIN batches b ON b.id=si.batch_id
+                 WHERE s.status='completed'`;
+      const params = [];
+      if (startDate) { sql += ' AND DATE(s.created_at)>=?'; params.push(startDate); }
+      if (endDate) { sql += ' AND DATE(s.created_at)<=?'; params.push(endDate); }
+      if (branchId) { sql += ' AND s.branch_id=?'; params.push(parseInt(branchId)); }
+      sql += ' GROUP BY m.id';
+      rows = await all(db, sql, params);
+      headers = ['brand_name','quantity_sold','revenue','cost','profit'];
+    } else {
+      let sql = `SELECT s.id, s.created_at, s.total_amount,
+                        s.payment_method, s.status, s.branch_id
+                 FROM sales s WHERE s.status='completed'`;
+      const params = [];
+      if (startDate) { sql += ' AND DATE(s.created_at)>=?'; params.push(startDate); }
+      if (endDate) { sql += ' AND DATE(s.created_at)<=?'; params.push(endDate); }
+      if (branchId) { sql += ' AND s.branch_id=?'; params.push(parseInt(branchId)); }
+      sql += ' ORDER BY s.created_at DESC';
+      rows = await all(db, sql, params);
+      headers = ['id','created_at','total_amount','payment_method','status','branch_id'];
+    }
+    const escape = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [headers.join(','), ...rows.map(row => headers.map(h => escape(row[h])).join(','))].join('\n');
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv',
+        'Content-Disposition': `attachment; filename="${report}-report.csv"`,
+      }
+    });
+  }
+
   if (method === 'GET' && segment === 'expenses') {
     const startDate = searchParams.get('start_date');
     const endDate = searchParams.get('end_date');

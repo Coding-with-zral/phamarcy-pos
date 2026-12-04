@@ -14,35 +14,47 @@ export async function medicineRoutes(request, env, path, db) {
 
   if (method === 'GET' && segment === 'low-stock') {
     const threshold = parseInt(searchParams.get('threshold')) || 10;
+    const branchId = searchParams.get('branch_id');
+    const branchJoin = branchId
+      ? 'LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0 AND (b.branch_id = ? OR b.branch_id IS NULL)'
+      : 'LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0';
+    const params = branchId ? [parseInt(branchId), threshold] : [threshold];
     const results = await all(
       db,
       `SELECT m.*, mc.name as category_name, COALESCE(SUM(b.quantity), 0) as total_stock
        FROM medicines m
        LEFT JOIN medicine_categories mc ON mc.id = m.category_id
-       LEFT JOIN batches b ON b.medicine_id = m.id AND b.quantity > 0
+       ${branchJoin}
        WHERE m.is_active = 1
        GROUP BY m.id
        HAVING total_stock <= ?
        ORDER BY total_stock ASC`,
-      [threshold]
+      params
     );
     return json(results);
   }
 
   if (method === 'GET' && segment === 'expiry') {
     const days = parseInt(searchParams.get('days')) || 90;
+    const branchId = searchParams.get('branch_id');
     const futureDate = new Date();
     futureDate.setDate(futureDate.getDate() + days);
     const futureDateStr = futureDate.toISOString().split('T')[0];
 
+    const sql = branchId
+      ? `SELECT b.*, m.brand_name, m.id as medicine_id
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.expiry_date <= ? AND b.quantity > 0 AND m.is_active = 1
+           AND (b.branch_id = ? OR b.branch_id IS NULL)
+         ORDER BY b.expiry_date ASC`
+      : `SELECT b.*, m.brand_name, m.id as medicine_id
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.expiry_date <= ? AND b.quantity > 0 AND m.is_active = 1
+         ORDER BY b.expiry_date ASC`;
     const results = await all(
       db,
-      `SELECT b.*, m.brand_name, m.id as medicine_id
-       FROM batches b
-       JOIN medicines m ON m.id = b.medicine_id
-       WHERE b.expiry_date <= ? AND b.quantity > 0 AND m.is_active = 1
-       ORDER BY b.expiry_date ASC`,
-      [futureDateStr]
+      sql,
+      branchId ? [futureDateStr, parseInt(branchId)] : [futureDateStr]
     );
     return json(results);
   }
@@ -215,6 +227,60 @@ export async function medicineRoutes(request, env, path, db) {
     return json(medicine, 201);
   }
 
+  if (method === 'GET' && segment === 'price-changes') {
+    const status = searchParams.get('status');
+    let sql = `SELECT p.*, m.brand_name,
+                      u.full_name AS requested_by_name,
+                      r.full_name AS reviewed_by_name
+               FROM price_change_requests p
+               JOIN medicines m ON m.id = p.medicine_id
+               LEFT JOIN users u ON u.id = p.requested_by
+               LEFT JOIN users r ON r.id = p.reviewed_by`;
+    const params = [];
+    if (status) { sql += ' WHERE p.status = ?'; params.push(status); }
+    sql += ' ORDER BY p.created_at DESC';
+    return json(await all(db, sql, params));
+  }
+
+  if (method === 'POST' && segment === 'price-changes' && parts[1]) {
+    const authUser = await authenticate(request, env);
+    if (!authUser) return json({ error: 'Unauthorized' }, 401);
+    if (!['admin', 'manager'].includes(authUser.role)) {
+      return json({ error: 'Only administrators or managers can approve price changes' }, 403);
+    }
+    const id = parseInt(parts[1]);
+    const requestRow = await first(db, 'SELECT * FROM price_change_requests WHERE id = ? AND status = ?', [id, 'pending']);
+    if (!requestRow) return json({ error: 'Pending price change not found' }, 404);
+    const body = await request.json().catch(() => ({}));
+    const action = body.action === 'reject' ? 'rejected' : 'approved';
+    const now = new Date().toISOString();
+    if (action === 'approved') {
+      await run(
+        db,
+        `UPDATE medicines SET
+           default_selling_price = COALESCE(?, default_selling_price),
+           purchase_price = COALESCE(?, purchase_price),
+           updated_at = ?
+         WHERE id = ?`,
+        [requestRow.new_selling_price, requestRow.new_purchase_price, now, requestRow.medicine_id]
+      );
+    }
+    await run(
+      db,
+      `UPDATE price_change_requests
+       SET status = ?, reviewed_by = ?, reviewed_at = ?, reason = COALESCE(?, reason)
+       WHERE id = ?`,
+      [action, authUser.id, now, body.reason || null, id]
+    );
+    await run(
+      db,
+      `INSERT INTO audit_logs (user_id, action, entity, entity_id, details, created_at)
+       VALUES (?, ?, 'medicine', ?, ?, ?)`,
+      [authUser.id, `price_change_${action}`, requestRow.medicine_id, JSON.stringify(requestRow), now]
+    );
+    return json(await first(db, 'SELECT * FROM price_change_requests WHERE id = ?', [id]));
+  }
+
   if (method === 'PUT' && segment) {
     const authUser = await authenticate(request, env);
     if (!authUser) {
@@ -226,7 +292,7 @@ export async function medicineRoutes(request, env, path, db) {
       return json({ error: 'Invalid ID' }, 400);
     }
 
-    const existing = await first(db, 'SELECT id FROM medicines WHERE id = ? AND is_active = 1', [id]);
+    const existing = await first(db, 'SELECT * FROM medicines WHERE id = ? AND is_active = 1', [id]);
     if (!existing) {
       return json({ error: 'Medicine not found' }, 404);
     }
@@ -235,12 +301,67 @@ export async function medicineRoutes(request, env, path, db) {
     const {
       brand_name, generic_name, strength, dosage_form, category_id, manufacturer,
       supplier_id, barcode, kemsa_code, ppb_registration, unit,
-      default_selling_price, purchase_price, vat_rate, prescription_required,
+      default_selling_price, purchase_price, reorder_level, vat_rate, prescription_required,
       controlled_drug, image, description, storage_requirements,
       drug_interactions, allergy_alerts, alternative_brands, is_active
     } = body;
 
     const now = new Date().toISOString();
+
+    const sellingChanged = default_selling_price !== undefined &&
+      Number(default_selling_price) !== Number(existing.default_selling_price);
+    const purchaseChanged = purchase_price !== undefined &&
+      Number(purchase_price) !== Number(existing.purchase_price);
+
+    if ((sellingChanged || purchaseChanged) && !['admin', 'manager'].includes(authUser.role)) {
+      await run(
+        db,
+        `INSERT INTO price_change_requests
+         (medicine_id, requested_by, old_selling_price, new_selling_price,
+          old_purchase_price, new_purchase_price, status, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        [
+          id,
+          authUser.id,
+          existing.default_selling_price,
+          sellingChanged ? Number(default_selling_price) : existing.default_selling_price,
+          existing.purchase_price,
+          purchaseChanged ? Number(purchase_price) : existing.purchase_price,
+          body.reason || 'Price change requires approval',
+          now,
+        ]
+      );
+      await run(
+        db,
+        `INSERT INTO audit_logs (user_id, action, entity, entity_id, details, created_at)
+         VALUES (?, 'price_change_requested', 'medicine', ?, ?, ?)`,
+        [authUser.id, id, JSON.stringify({ default_selling_price, purchase_price }), now]
+      );
+      return json({
+        ...existing,
+        pending_approval: true,
+        message: 'Price change submitted for administrator or manager approval',
+      });
+    }
+
+    if (sellingChanged || purchaseChanged) {
+      await run(
+        db,
+        `INSERT INTO price_change_requests
+         (medicine_id, requested_by, reviewed_by, old_selling_price, new_selling_price,
+          old_purchase_price, new_purchase_price, status, reason, created_at, reviewed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`,
+        [
+          id, authUser.id, authUser.id,
+          existing.default_selling_price,
+          sellingChanged ? Number(default_selling_price) : existing.default_selling_price,
+          existing.purchase_price,
+          purchaseChanged ? Number(purchase_price) : existing.purchase_price,
+          body.reason || 'Authorized price change',
+          now, now,
+        ]
+      );
+    }
 
     await run(
       db,
@@ -258,6 +379,7 @@ export async function medicineRoutes(request, env, path, db) {
         unit = COALESCE(?, unit),
         default_selling_price = COALESCE(?, default_selling_price),
         purchase_price = COALESCE(?, purchase_price),
+        reorder_level = COALESCE(?, reorder_level),
         vat_rate = COALESCE(?, vat_rate),
         prescription_required = COALESCE(?, prescription_required),
         controlled_drug = COALESCE(?, controlled_drug),
@@ -273,7 +395,7 @@ export async function medicineRoutes(request, env, path, db) {
       [
         brand_name, generic_name, strength, dosage_form, category_id, manufacturer,
         supplier_id, barcode, kemsa_code, ppb_registration, unit,
-        default_selling_price, purchase_price, vat_rate,
+        default_selling_price, purchase_price, reorder_level, vat_rate,
         prescription_required !== undefined ? (prescription_required ? 1 : 0) : null,
         controlled_drug !== undefined ? (controlled_drug ? 1 : 0) : null,
         image, description, storage_requirements, drug_interactions,

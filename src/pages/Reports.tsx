@@ -34,7 +34,7 @@ import {
 import toast from 'react-hot-toast'
 import { get } from '../utils/api'
 
-type Tab = 'sales' | 'inventory' | 'financial' | 'cash'
+type Tab = 'sales' | 'inventory' | 'financial' | 'cash' | 'profit'
 
 interface SalesReportData {
   start_date: string
@@ -85,6 +85,7 @@ const tabs: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
   { key: 'inventory', label: 'Inventory Report', icon: Package },
   { key: 'financial', label: 'Financial Report', icon: DollarSign },
   { key: 'cash', label: 'Cash Summary', icon: Wallet },
+  { key: 'profit', label: 'Profit', icon: DollarSign },
 ]
 
 export default function Reports() {
@@ -96,6 +97,20 @@ export default function Reports() {
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Reports</h1>
         <p className="text-sm text-gray-500 mt-1">View detailed pharmacy reports and analytics.</p>
+      </div>
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={() => window.open('/api/reports/export?report=sales', '_blank')}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 text-sm text-gray-700 hover:bg-gray-50"
+        >
+          <Download className="w-4 h-4" /> Export CSV
+        </button>
+        <button
+          onClick={() => window.print()}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 text-sm text-gray-700 hover:bg-gray-50"
+        >
+          <FileText className="w-4 h-4" /> Print / PDF
+        </button>
       </div>
 
       <div className="flex gap-1 bg-gray-100 p-1 rounded-lg overflow-x-auto">
@@ -119,6 +134,7 @@ export default function Reports() {
       {activeTab === 'inventory' && <InventoryReport loading={loading} setLoading={setLoading} />}
       {activeTab === 'financial' && <FinancialReport loading={loading} setLoading={setLoading} />}
       {activeTab === 'cash' && <CashSummary loading={loading} setLoading={setLoading} />}
+      {activeTab === 'profit' && <ProfitReport loading={loading} setLoading={setLoading} />}
     </div>
   )
 }
@@ -347,6 +363,75 @@ function SalesReport({ loading, setLoading }: { loading: boolean; setLoading: (v
               </div>
             </div>
           </motion.div>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+function ProfitReport({ loading, setLoading }: { loading: boolean; setLoading: (v: boolean) => void }) {
+  const [startDate, setStartDate] = useState(() => {
+    const d = new Date()
+    d.setMonth(d.getMonth() - 1)
+    return d.toISOString().split('T')[0]
+  })
+  const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [data, setData] = useState<{ by_medicine: any[]; by_batch: any[] } | null>(null)
+
+  useEffect(() => {
+    const fetchProfit = async () => {
+      setLoading(true)
+      try {
+        const res = await get<{ by_medicine: any[]; by_batch: any[] }>(
+          `/reports/profit-report?start_date=${startDate}&end_date=${endDate}`
+        )
+        setData(res)
+      } catch {
+        toast.error('Failed to load profit report')
+      } finally {
+        setLoading(false)
+      }
+    }
+    fetchProfit()
+  }, [startDate, endDate])
+
+  return (
+    <div className="space-y-6">
+      <div className="flex gap-3 items-center justify-end">
+        <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm" />
+        <span className="text-gray-400">to</span>
+        <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm" />
+      </div>
+      {loading ? (
+        <div className="flex items-center justify-center h-64"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600" /></div>
+      ) : data ? (
+        <>
+          <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-gray-100"><h3 className="font-semibold text-gray-900">Profit by Medicine</h3></div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-gray-50 text-left text-gray-600"><th className="px-5 py-2.5">Medicine</th><th className="px-5 py-2.5 text-right">Qty</th><th className="px-5 py-2.5 text-right">Revenue</th><th className="px-5 py-2.5 text-right">Cost</th><th className="px-5 py-2.5 text-right">Profit</th></tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.by_medicine.map((row, i) => (
+                    <tr key={i}><td className="px-5 py-2.5 font-medium">{row.brand_name}</td><td className="px-5 py-2.5 text-right">{row.quantity_sold}</td><td className="px-5 py-2.5 text-right">{formatKSh(row.revenue)}</td><td className="px-5 py-2.5 text-right">{formatKSh(row.cost)}</td><td className="px-5 py-2.5 text-right font-semibold text-emerald-700">{formatKSh(row.profit)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-gray-100"><h3 className="font-semibold text-gray-900">Profit by Batch</h3></div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-gray-50 text-left text-gray-600"><th className="px-5 py-2.5">Medicine</th><th className="px-5 py-2.5">Batch</th><th className="px-5 py-2.5 text-right">Qty</th><th className="px-5 py-2.5 text-right">Revenue</th><th className="px-5 py-2.5 text-right">Profit</th></tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.by_batch.map((row, i) => (
+                    <tr key={i}><td className="px-5 py-2.5 font-medium">{row.brand_name}</td><td className="px-5 py-2.5">{row.batch_number}</td><td className="px-5 py-2.5 text-right">{row.quantity_sold}</td><td className="px-5 py-2.5 text-right">{formatKSh(row.revenue)}</td><td className="px-5 py-2.5 text-right font-semibold text-emerald-700">{formatKSh(row.profit)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </>
       ) : null}
     </div>
@@ -620,13 +705,18 @@ function FinancialReport({ loading, setLoading }: { loading: boolean; setLoading
 
 function CashSummary({ loading, setLoading }: { loading: boolean; setLoading: (v: boolean) => void }) {
   const [data, setData] = useState<CashSummaryData | null>(null)
+  const [reconciliation, setReconciliation] = useState<any>(null)
 
   useEffect(() => {
     const fetchCashSummary = async () => {
       setLoading(true)
       try {
-        const res = await get<CashSummaryData>('/reports/cash-summary')
+        const [res, till] = await Promise.all([
+          get<CashSummaryData>('/reports/cash-summary'),
+          get<any>('/pos/till-reconciliation'),
+        ])
         setData(res)
+        setReconciliation(till)
       } catch {
         toast.error('Failed to load cash summary')
       } finally {
@@ -691,6 +781,33 @@ function CashSummary({ loading, setLoading }: { loading: boolean; setLoading: (v
               )
             })}
           </div>
+          {reconciliation && (
+            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>
+              <div className="bg-white rounded-xl border border-gray-200 p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="font-semibold text-gray-900">Daily Till Reconciliation</h3>
+                  <span className="text-xs text-gray-500">{reconciliation.date}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+                  <div className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-500">Sales</p><p className="font-bold text-gray-900">{formatKSh(reconciliation.totals?.sales_total || 0)}</p></div>
+                  <div className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-500">Discounts</p><p className="font-bold text-gray-900">{formatKSh(reconciliation.totals?.discounts || 0)}</p></div>
+                  <div className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-500">VAT</p><p className="font-bold text-gray-900">{formatKSh(reconciliation.totals?.vat || 0)}</p></div>
+                </div>
+                {(reconciliation.shifts || []).length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead><tr className="text-left text-gray-600"><th className="py-2">Cashier</th><th>Opening</th><th>Expected</th><th>Closing</th><th>Variance</th></tr></thead>
+                      <tbody>{reconciliation.shifts.map((shift: any) => (
+                        <tr key={shift.id} className="border-t border-gray-100">
+                          <td className="py-2">{shift.cashier_name}</td><td>{formatKSh(shift.opening_float)}</td><td>{formatKSh(shift.expected_cash || 0)}</td><td>{formatKSh(shift.closing_cash || 0)}</td><td className={(shift.difference || 0) === 0 ? 'text-emerald-700' : 'text-red-700'}>{formatKSh(shift.difference || 0)}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
 
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}>
             <div className="bg-white rounded-xl border border-gray-200 p-5">

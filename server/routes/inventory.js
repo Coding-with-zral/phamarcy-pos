@@ -32,7 +32,8 @@ export async function inventoryRoutes(request, env, path, db) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { medicine_id, quantity = 50, supplier_id, purchase_price, batch_number, expiry_date } = body;
+    const { medicine_id, quantity = 50, supplier_id, purchase_price, batch_number, expiry_date, branch_id } = body;
+    const finalBranchId = branch_id ? parseInt(branch_id) : 1;
 
     if (!medicine_id) {
       return json({ error: 'medicine_id is required' }, 400);
@@ -55,8 +56,8 @@ export async function inventoryRoutes(request, env, path, db) {
     const batchInfo = await run(
       db,
       `INSERT INTO batches (medicine_id, batch_number, quantity, initial_quantity, purchase_price, selling_price, expiry_date, supplier_id, branch_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?)`,
-      [medicine_id, batchNum, reorderQty, reorderQty, pPrice, sPrice, expDate, supId, now]
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+      [medicine_id, batchNum, reorderQty, reorderQty, pPrice, sPrice, expDate, supId, finalBranchId, now]
     );
 
     // Create purchase record
@@ -65,8 +66,8 @@ export async function inventoryRoutes(request, env, path, db) {
     await run(
       db,
       `INSERT INTO purchases (supplier_id, branch_id, user_id, invoice_number, total_amount, amount_paid, status, notes, created_at)
-       VALUES (?, 1, ?, ?, ?, ?, 'completed', ?, ?)`,
-      [supId, authUser.id, poNumber, totalCost, totalCost, `Quick Reorder for ${medicine.brand_name}`, now]
+       VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
+      [supId, finalBranchId, authUser.id, poNumber, totalCost, totalCost, `Quick Reorder for ${medicine.brand_name}`, now]
     );
 
     // Create adjustment

@@ -148,6 +148,7 @@ export async function setupDatabase() {
       unit TEXT DEFAULT 'tablet',
       default_selling_price REAL NOT NULL,
       purchase_price REAL DEFAULT 0,
+      reorder_level INTEGER DEFAULT 10,
       vat_rate REAL DEFAULT 16,
       prescription_required INTEGER DEFAULT 0,
       controlled_drug INTEGER DEFAULT 0,
@@ -318,6 +319,33 @@ export async function setupDatabase() {
       category TEXT DEFAULT 'general',
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS cashier_shifts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      branch_id INTEGER,
+      opening_float REAL NOT NULL DEFAULT 0,
+      closing_cash REAL,
+      expected_cash REAL,
+      difference REAL,
+      status TEXT NOT NULL DEFAULT 'open',
+      opened_at DATETIME NOT NULL,
+      closed_at DATETIME,
+      notes TEXT
+    );
+    CREATE TABLE IF NOT EXISTS price_change_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      medicine_id INTEGER NOT NULL,
+      requested_by INTEGER NOT NULL,
+      reviewed_by INTEGER,
+      old_selling_price REAL,
+      new_selling_price REAL,
+      old_purchase_price REAL,
+      new_purchase_price REAL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reason TEXT,
+      created_at DATETIME NOT NULL,
+      reviewed_at DATETIME
+    );
   `);
 
   // Alter users table if needed for password reset, pin, and last_login
@@ -325,6 +353,7 @@ export async function setupDatabase() {
   try { sqlite.exec('ALTER TABLE users ADD COLUMN reset_expires TEXT;'); } catch {}
   try { sqlite.exec('ALTER TABLE users ADD COLUMN pin TEXT;'); } catch {}
   try { sqlite.exec('ALTER TABLE users ADD COLUMN last_login TEXT;'); } catch {}
+  try { sqlite.exec('ALTER TABLE medicines ADD COLUMN reorder_level INTEGER DEFAULT 10;'); } catch {}
 
   // Check if users already seeded
   const existingUser = sqlite.prepare('SELECT COUNT(*) as count FROM users').get();

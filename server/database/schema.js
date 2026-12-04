@@ -62,6 +62,7 @@ const TABLES = [
     unit TEXT DEFAULT 'tablet',
     default_selling_price REAL NOT NULL,
     purchase_price REAL DEFAULT 0,
+    reorder_level INTEGER DEFAULT 10,
     vat_rate REAL DEFAULT 16,
     prescription_required INTEGER DEFAULT 0,
     controlled_drug INTEGER DEFAULT 0,
@@ -279,6 +280,33 @@ const TABLES = [
     category TEXT DEFAULT 'general',
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS cashier_shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    branch_id INTEGER,
+    opening_float REAL NOT NULL DEFAULT 0,
+    closing_cash REAL,
+    expected_cash REAL,
+    difference REAL,
+    status TEXT NOT NULL DEFAULT 'open',
+    opened_at DATETIME NOT NULL,
+    closed_at DATETIME,
+    notes TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS price_change_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    medicine_id INTEGER NOT NULL,
+    requested_by INTEGER NOT NULL,
+    reviewed_by INTEGER,
+    old_selling_price REAL,
+    new_selling_price REAL,
+    old_purchase_price REAL,
+    new_purchase_price REAL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT,
+    created_at DATETIME NOT NULL,
+    reviewed_at DATETIME
+  )`,
 ];
 
 const SEED_USERS = [
@@ -290,6 +318,9 @@ const SEED_USERS = [
 export async function initializeDatabase(db) {
   const tableStmts = TABLES.map(sql => db.prepare(sql));
   await db.batch(tableStmts);
+  try {
+    await db.prepare('ALTER TABLE medicines ADD COLUMN reorder_level INTEGER DEFAULT 10').run();
+  } catch {}
 
   const catIdMap = {};
   const catStmts = medicineCategories.map(cat => {
