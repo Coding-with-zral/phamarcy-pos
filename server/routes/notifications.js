@@ -1,6 +1,8 @@
 import { first, all, run, json, authenticate } from '../utils/d1.js';
 
 export async function notificationRoutes(request, env, path, db) {
+  const user = await authenticate(request, env);
+  if (!user) return json({error:'Unauthorized'},401);
   const parts = path.split('/').filter(Boolean);
   const method = request.method;
   const segment = parts[0] || '';
@@ -15,9 +17,10 @@ export async function notificationRoutes(request, env, path, db) {
     const limit = parseInt(searchParams.get('limit')) || 50;
     const offset = (page - 1) * limit;
 
-    let where = 'WHERE 1=1';
-    const params = [];
+    let where = "WHERE (n.user_id = ? OR n.user_id IS NULL) AND n.type <> 'security'";
+    const params = [user.id];
 
+    if (userId && Number(userId) !== user.id) return json({error:'Forbidden'},403);
     if (userId) {
       where += ' AND n.user_id = ?';
       params.push(parseInt(userId));
@@ -40,7 +43,7 @@ export async function notificationRoutes(request, env, path, db) {
       [...params, limit, offset]
     );
 
-    const unreadCount = await first(db, 'SELECT COUNT(*) as count FROM notifications WHERE is_read = 0');
+    const unreadCount = await first(db, "SELECT COUNT(*) as count FROM notifications WHERE is_read = 0 AND (user_id = ? OR user_id IS NULL) AND type <> 'security'", [user.id]);
 
     return json({ notifications, total, unread_count: unreadCount ? unreadCount.count : 0, page, limit, totalPages: Math.ceil(total / limit) });
   }
@@ -48,6 +51,7 @@ export async function notificationRoutes(request, env, path, db) {
   if (method === 'POST' && !segment) {
     const body = await request.json().catch(() => ({}));
     const { user_id, type, title, message, priority } = body;
+    if (!['admin','manager'].includes(user.role) || type === 'security') return json({error:'Forbidden'},403);
 
     if (!type || !title || !message) {
       return json({ error: 'type, title, and message are required' }, 400);
@@ -65,7 +69,7 @@ export async function notificationRoutes(request, env, path, db) {
   }
 
   if (method === 'PUT' && segment === 'read-all') {
-    await run(db, 'UPDATE notifications SET is_read = 1');
+    await run(db, "UPDATE notifications SET is_read = 1 WHERE user_id = ? AND type <> 'security'", [user.id]);
     return json({ message: 'All notifications marked as read' });
   }
 
@@ -75,17 +79,21 @@ export async function notificationRoutes(request, env, path, db) {
       return json({ error: 'Invalid ID' }, 400);
     }
 
-    const existing = await first(db, 'SELECT id FROM notifications WHERE id = ?', [id]);
+    const existing = await first(db, "SELECT id FROM notifications WHERE id = ? AND user_id = ? AND type <> 'security'", [id, user.id]);
     if (!existing) {
       return json({ error: 'Notification not found' }, 404);
     }
 
-    await run(db, 'UPDATE notifications SET is_read = 1 WHERE id = ?', [id]);
+    await run(db, "UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ? AND type <> 'security'", [id, user.id]);
     const notification = await first(db, 'SELECT * FROM notifications WHERE id = ?', [id]);
     return json(notification);
   }
 
   if (method === 'GET' && segment === 'check') {
+    return json({ error: 'Automatic notification generation is disabled pending review' }, 403);
+  }
+
+  if (method === 'POST' && segment === 'check' && ['admin','manager'].includes(user.role)) {
     const today = new Date().toISOString().split('T')[0];
     const futureDate = new Date();
     futureDate.setDate(futureDate.getDate() + 30);

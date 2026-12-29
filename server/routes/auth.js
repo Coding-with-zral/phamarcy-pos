@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs';
-import { first, all, run, json, authenticate, signJwt } from '../utils/d1.js';
+import { first, all, run, json, authenticate, signJwt, hasJwtSecret } from '../utils/d1.js';
 
 export async function authRoutes(request, env, path, db) {
+  if (!hasJwtSecret(env)) return json({ error: 'Authentication unavailable' }, 503);
   const parts = path.split('/').filter(Boolean);
   const method = request.method;
   const segment = parts[0] || '';
@@ -30,139 +31,29 @@ export async function authRoutes(request, env, path, db) {
 
     const token = await signJwt(
       { id: user.id, username: user.username, role: user.role, full_name: user.full_name },
-      env.JWT_SECRET || 'hauzral-pharmacy-pos-secret-key-2024',
+      env.JWT_SECRET,
       604800
     );
 
-    const { password: _pw, ...safeUser } = user;
+    const { password: _pw, reset_token: _reset, reset_expires: _expiry, pin: _pin, ...safeUser } = user;
     return json({ token, user: safeUser });
   }
 
-  if (method === 'POST' && segment === 'forgot-password') {
-    const body = await request.json().catch(() => ({}));
-    const { identifier } = body;
-
-    if (!identifier) {
-      return json({ error: 'Please enter your username or registered email' }, 400);
-    }
-
-    const cleanId = identifier.trim();
-    const user = await first(
-      db,
-      'SELECT * FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
-      [cleanId, cleanId]
-    );
-
-    if (!user) {
-      return json({ error: 'No active staff account found with this username or email' }, 404);
-    }
-
-    const resetPin = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-
-    await run(
-      db,
-      'UPDATE users SET reset_token = ?, reset_expires = ? WHERE id = ?',
-      [resetPin, expiresAt, user.id]
-    );
-
-    await run(
-      db,
-      `INSERT INTO notifications (user_id, type, title, message, is_read, priority, created_at)
-       VALUES (?, 'security', 'Password Reset Requested', ?, 0, 'high', ?)`,
-      [user.id, `Password recovery code ${resetPin} generated for user ${user.username}`, new Date().toISOString()]
-    );
-
-    const emailMasked = user.email
-      ? user.email.replace(/(.{2})(.*)(@.*)/, '$1***$3')
-      : `${user.username.slice(0, 2)}*** (internal)`;
-
-    return json({
-      success: true,
-      message: `Password reset verification code generated for ${user.full_name}`,
-      reset_pin: resetPin,
-      email_masked: emailMasked,
-      username: user.username,
-    });
-  }
-
-  if (method === 'POST' && segment === 'reset-password') {
-    const body = await request.json().catch(() => ({}));
-    const { identifier, pin, new_password } = body;
-
-    if (!identifier || !pin || !new_password) {
-      return json({ error: 'Username/email, reset code, and new password are required' }, 400);
-    }
-
-    if (new_password.length < 6) {
-      return json({ error: 'Password must be at least 6 characters long' }, 400);
-    }
-
-    const cleanId = identifier.trim();
-    const cleanPin = pin.trim();
-
-    const user = await first(
-      db,
-      'SELECT * FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
-      [cleanId, cleanId]
-    );
-
-    if (!user) {
-      return json({ error: 'User account not found' }, 404);
-    }
-
-    if (!user.reset_token || user.reset_token !== cleanPin) {
-      return json({ error: 'Invalid or expired password reset verification code' }, 400);
-    }
-
-    if (user.reset_expires && new Date(user.reset_expires).getTime() < Date.now()) {
-      return json({ error: 'Password reset code has expired. Please request a new one.' }, 400);
-    }
-
-    const hashedPassword = bcrypt.hashSync(new_password, 10);
-    const now = new Date().toISOString();
-
-    await run(
-      db,
-      'UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL, updated_at = ? WHERE id = ?',
-      [hashedPassword, now, user.id]
-    );
-
-    await run(
-      db,
-      `INSERT INTO notifications (user_id, type, title, message, is_read, priority, created_at)
-       VALUES (?, 'security', 'Password Updated', 'Your pharmacy account password was successfully reset.', 0, 'normal', ?)`,
-      [user.id, now]
-    );
-
-    return json({
-      success: true,
-      message: 'Password reset successfully! You can now sign in with your new password.',
-    });
+  if (method === 'POST' && ['forgot-password', 'reset-password'].includes(segment)) {
+    // No verified delivery channel exists; old recovery codes are not accepted.
+    return json({ error: 'Password recovery is disabled. Contact your administrator.' }, 403);
   }
 
   if (method === 'POST' && segment === 'unlock') {
     const body = await request.json().catch(() => ({}));
-    const { user_id, password, pin } = body;
-
-    if (!user_id || (!password && !pin)) {
-      return json({ error: 'User ID and password or PIN required' }, 400);
+    const { user_id, password } = body;
+    // Station PINs cannot mint an authenticated session.
+    if (!user_id || typeof password !== 'string' || !password) {
+      return json({ error: 'User ID and password required for unlock' }, 401);
     }
-
     const user = await first(db, 'SELECT * FROM users WHERE id = ? AND is_active = 1', [user_id]);
-    if (!user) {
-      return json({ error: 'User not found' }, 404);
-    }
-
-    let isValid = false;
-    if (pin && user.pin && user.pin === pin.trim()) {
-      isValid = true;
-    } else if (password) {
-      isValid = bcrypt.compareSync(password, user.password);
-    }
-
-    if (!isValid) {
-      return json({ error: 'Incorrect station password or PIN' }, 401);
+    if (!user || !bcrypt.compareSync(password, user.password)) {
+      return json({ error: 'Invalid credentials' }, 401);
     }
 
     const now = new Date().toISOString();
@@ -171,90 +62,21 @@ export async function authRoutes(request, env, path, db) {
 
     const token = await signJwt(
       { id: user.id, username: user.username, role: user.role, full_name: user.full_name },
-      env.JWT_SECRET || 'hauzral-pharmacy-pos-secret-key-2024',
+      env.JWT_SECRET,
       604800
     );
 
-    const { password: _pw, ...safeUser } = user;
+    const { password: _pw, reset_token: _reset, reset_expires: _expiry, pin: _pin, ...safeUser } = user;
     return json({ success: true, token, user: safeUser });
   }
 
   if (method === 'POST' && segment === 'set-pin') {
-    const authUser = await authenticate(request, env);
-    if (!authUser) {
-      return json({ error: 'Unauthorized' }, 401);
-    }
-
-    const body = await request.json().catch(() => ({}));
-    const { pin } = body;
-
-    if (!pin || pin.length < 4) {
-      return json({ error: 'PIN must be at least 4 digits' }, 400);
-    }
-
-    await run(db, 'UPDATE users SET pin = ?, updated_at = ? WHERE id = ?', [pin.trim(), new Date().toISOString(), authUser.id]);
-    return json({ success: true, message: 'Quick Unlock PIN updated successfully' });
+    return json({ error: 'Quick Unlock PIN is disabled pending secure storage and rate limiting' }, 403);
   }
 
   if (method === 'POST' && segment === 'google') {
-    const body = await request.json().catch(() => ({}));
-    let { email, name, picture, credential, role = 'pharmacist' } = body;
-
-    if (credential && typeof credential === 'string') {
-      try {
-        const parts = credential.split('.');
-        if (parts.length >= 2) {
-          const payloadStr = Buffer.from(parts[1], 'base64').toString('utf8');
-          const payload = JSON.parse(payloadStr);
-          if (payload.email) {
-            email = payload.email;
-            name = payload.name || name;
-            picture = payload.picture || picture;
-          }
-        }
-      } catch (e) {
-        console.warn('Could not decode Google credential token:', e);
-      }
-    }
-
-    if (!email) {
-      return json({ error: 'Valid Google email is required' }, 400);
-    }
-
-    let user = await first(db, 'SELECT * FROM users WHERE email = ?', [email]);
-    const now = new Date().toISOString();
-
-    if (!user) {
-      const username = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') + '_' + Math.floor(Math.random() * 900 + 100);
-      const randomPassword = bcrypt.hashSync(Math.random().toString(36) + 'Hauzral@2026', 10);
-      const fullName = name || email.split('@')[0];
-
-      const res = await run(
-        db,
-        'INSERT INTO users (username, password, full_name, role, email, avatar, is_active, last_login, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
-        [username, randomPassword, fullName, role, email, picture || null, now, now]
-      );
-
-      user = await first(db, 'SELECT * FROM users WHERE id = ?', [res.lastInsertRowid]);
-    } else {
-      if (!user.is_active) {
-        return json({ error: 'Your pharmacy account has been deactivated. Please contact the administrator.' }, 403);
-      }
-      await run(db, 'UPDATE users SET avatar = COALESCE(?, avatar), last_login = ?, updated_at = ? WHERE id = ?', [picture || null, now, now, user.id]);
-      user.last_login = now;
-      if (picture && !user.avatar) {
-        user.avatar = picture;
-      }
-    }
-
-    const token = await signJwt(
-      { id: user.id, username: user.username, role: user.role, full_name: user.full_name },
-      env.JWT_SECRET || 'hauzral-pharmacy-pos-secret-key-2024',
-      604800
-    );
-
-    const { password: _pw, ...safeUser } = user;
-    return json({ token, user: safeUser });
+    // Never trust client-provided identity or decode-only Google credentials.
+    return json({ error: 'Google sign-in is unavailable. Use your staff username and password.' }, 403);
   }
 
   if (method === 'POST' && segment === 'register') {
@@ -270,18 +92,11 @@ export async function authRoutes(request, env, path, db) {
       return json({ error: 'Password must be at least 6 characters' }, 400);
     }
 
-    const existingUserCount = await first(db, 'SELECT COUNT(*) as total FROM users');
-    const noUsersExist = !existingUserCount || Number(existingUserCount.total) === 0;
-
-    if (!authUser) {
-      if (!noUsersExist) {
-        const existingAdmin = await first(db, "SELECT id FROM users WHERE role = 'admin' LIMIT 1");
-        if (existingAdmin) {
-          return json({ error: 'Registration requires admin authorization' }, 403);
-        }
-      }
-    } else if (authUser.role !== 'admin' && authUser.role !== 'manager') {
-      return json({ error: 'Insufficient permissions' }, 403);
+    if (!authUser || authUser.role !== 'admin') {
+      return json({ error: 'Registration requires admin authorization' }, 403);
+    }
+    if (role && !['admin', 'manager', 'pharmacist', 'cashier'].includes(role)) {
+      return json({ error: 'Invalid staff role' }, 400);
     }
 
     const existing = await first(db, 'SELECT id FROM users WHERE username = ?', [username]);
@@ -291,7 +106,7 @@ export async function authRoutes(request, env, path, db) {
 
     const hashedPassword = bcrypt.hashSync(rawPassword, 10);
     const now = new Date().toISOString();
-    const assignedRole = authUser ? (role || 'cashier') : 'admin';
+    const assignedRole = role || 'cashier';
 
     const info = await run(
       db,
@@ -301,7 +116,7 @@ export async function authRoutes(request, env, path, db) {
 
     const token = await signJwt(
       { id: info.lastInsertRowid, username, role: assignedRole, full_name },
-      env.JWT_SECRET || 'hauzral-pharmacy-pos-secret-key-2024',
+      env.JWT_SECRET,
       604800
     );
 
@@ -331,6 +146,7 @@ export async function authRoutes(request, env, path, db) {
     if (!authUser) {
       return json({ error: 'Unauthorized' }, 401);
     }
+    if (authUser.role !== 'admin') return json({ error: 'Forbidden' }, 403);
 
     const users = await all(db, 'SELECT id, username, full_name, role, email, phone, avatar, is_active, two_factor_enabled, created_at FROM users ORDER BY created_at DESC');
     return json(users);
@@ -350,6 +166,12 @@ export async function authRoutes(request, env, path, db) {
     const body = await request.json().catch(() => ({}));
     const { full_name, role, email, phone, is_active, password: rawPassword, avatar } = body;
 
+    if (authUser.role !== 'admin' && (id !== authUser.id || role !== undefined || is_active !== undefined || rawPassword !== undefined)) {
+      return json({ error: 'Forbidden' }, 403);
+    }
+    if (role && !['admin', 'manager', 'pharmacist', 'cashier'].includes(role)) {
+      return json({ error: 'Invalid staff role' }, 400);
+    }
     const existing = await first(db, 'SELECT id FROM users WHERE id = ?', [id]);
     if (!existing) {
       return json({ error: 'User not found' }, 404);
@@ -375,6 +197,7 @@ export async function authRoutes(request, env, path, db) {
     if (!authUser) {
       return json({ error: 'Unauthorized' }, 401);
     }
+    if (authUser.role !== 'admin') return json({ error: 'Forbidden' }, 403);
 
     const id = parts[1] ? parseInt(parts[1]) : null;
     if (!id) {

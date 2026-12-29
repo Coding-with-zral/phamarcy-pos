@@ -1,0 +1,10 @@
+# Pharmacy Worker: security-first release review
+
+This branch is a draft; do **not merge or deploy** until reviewed. It changes Worker code and CI only; no live database, records, or deployments were touched.
+
+- Runtime requires a newly rotated, strong JWT_SECRET as a Cloudflare secret binding (never in source/vars). Existing sessions must be treated as invalid. Previously exposed signing material and any seeded/default account passwords must be rotated through approved operational procedures; old source history still exists.
+- API routes require a valid signed, expiring token and an active database-backed staff identity; restricted administrative roles are rechecked. Google decode-only login, unverified password recovery, PIN-only session issuance and PIN enrollment, and external AI POST requests are deliberately disabled pending separate secure workflows.
+- Automatic request-time schema initialization, seed accounts, and seed medicines are removed. Explicit initializer is CREATE TABLE IF NOT EXISTS only. No schema migrations or production database commands run in CI. Verify schema compatibility against a backup or sanitized local replica, particularly legacy medicines columns, before deployment; do not run migrations merely to make a deploy succeed.
+- Prior recovery notifications are excluded from API responses. Audit existing accounts and notifications through an authorized process before going live; do not delete historical records automatically.
+- Manual production deploy runs only from main with explicit confirmation. Configure a reviewed GitHub production environment and a scoped per-Worker Editor API token before enabling it. Do not grant direct D1 permissions. Deployment should preserve runtime secret bindings; manually verify them before any release.
+- CI includes dependency install, TypeScript checks, isolated security tests, browser asset build and Wrangler dry-run. Production requires a separate reviewed rate-limiting and live health/auth smoke plan and rollback plan; do not exercise write endpoints against real data.

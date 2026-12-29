@@ -1,5 +1,4 @@
-import { initializeDatabase } from './database/schema.js';
-import { json, cors } from './utils/d1.js';
+import { json, cors, authenticate, hasJwtSecret } from './utils/d1.js';
 import { authRoutes } from './routes/auth.js';
 import { medicineRoutes } from './routes/medicines.js';
 import { inventoryRoutes } from './routes/inventory.js';
@@ -12,15 +11,6 @@ import { aiRoutes } from './routes/ai.js';
 import { notificationRoutes } from './routes/notifications.js';
 import { settingsRoutes } from './routes/settings.js';
 import { employeeRoutes } from './routes/employees.js';
-
-let dbInitialized = false;
-
-async function ensureDbInitialized(db) {
-  if (!dbInitialized) {
-    await initializeDatabase(db);
-    dbInitialized = true;
-  }
-}
 
 const routeMap = {
   auth: authRoutes,
@@ -64,23 +54,45 @@ export default {
     }
 
     const db = env.DB;
-    await ensureDbInitialized(db);
+    if (!db) return json({ error: 'Database unavailable' }, 503);
 
     const afterApi = fullPath.slice(5);
     const parts = afterApi.split('/').filter(Boolean);
     const routeKey = parts[0];
 
-    if (!routeMap[routeKey]) {
+    if (!Object.hasOwn(routeMap, routeKey)) {
       return json({ error: 'Not found' }, 404);
     }
 
     const subPath = '/' + parts.slice(1).join('/');
 
+    if (!hasJwtSecret(env)) return json({ error: 'Authentication unavailable' }, 503);
+
+    // Sign-in and disabled legacy public auth endpoints never get access to other routes.
+    const publicAuth = routeKey === 'auth' && request.method === 'POST' &&
+      ['login', 'unlock', 'forgot-password', 'reset-password', 'google'].includes(parts[1]);
+    if (!publicAuth) {
+      const user = await authenticate(request, env);
+      if (!user) return json({ error: 'Unauthorized' }, 401);
+      if (routeKey === 'employees' && !['admin', 'manager'].includes(user.role)) {
+        return json({ error: 'Forbidden' }, 403);
+      }
+      if (routeKey === 'reports' && parts[1] !== 'dashboard' &&
+          !['admin', 'manager'].includes(user.role)) {
+        return json({ error: 'Forbidden' }, 403);
+      }
+    }
+
+    // Prevent unreviewed transfer of pharmacy information to external AI providers.
+    if (routeKey === 'ai' && request.method === 'POST') {
+      return json({ error: 'External AI requests are disabled pending privacy review' }, 503);
+    }
+
     try {
       return await routeMap[routeKey](request, env, subPath, db);
     } catch (error) {
       console.error(`Error in ${routeKey} route:`, error);
-      return json({ error: error.message || 'Internal server error' }, 500);
+      return json({ error: 'Internal server error' }, 500);
     }
   },
 };

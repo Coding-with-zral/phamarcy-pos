@@ -9,6 +9,7 @@ account_id = "72e2e322ec1c23d1c20de1f2b0cf8cb5"
 directory = "dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
 
 # Cloudflare D1 Database binding
 [[d1_databases]]
@@ -17,5 +18,4 @@ database_name = "pharmacy-pos-db"
 database_id = "19f3ca3b-9755-435f-87c9-54260d902f59"
 
 # Environment variables
-[vars]
-JWT_SECRET = "hauzral-pharmacy-pos-secret-key-2024"
+# JWT_SECRET must be configured as a secret binding outside Git.
