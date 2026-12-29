@@ -1,5 +1,3 @@
-import { kenyanMedicines, medicineCategories } from '../data/kenyan-medicines.js';
-
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -309,57 +307,8 @@ const TABLES = [
   )`,
 ];
 
-const SEED_USERS = [
-  ['admin', 'admin@hauzral.co.ke', '$2a$10$N4uy3FI8YLR9wGSBgy5a8uAsLDQl9UfhJQEPZbCrtXE/ISjQeP2oW', 'System Admin', 'admin', '+254700000000', 1],
-  ['pharmacist', 'pharmacist@hauzral.co.ke', '$2a$10$AoNxuP9TpYEjENASuAQx4ezaYRyGEox7Oz2OLgZ35YaArzemwd80e', 'Chief Pharmacist', 'pharmacist', '+254700000001', 1],
-  ['cashier', 'cashier@hauzral.co.ke', '$2a$10$PZwhUMLSzXl2M1SOf4AM5O8wn4TmYH7dTIuaJiavR0r4KDBcluEWu', 'Cashier', 'cashier', '+254700000002', 1],
-];
-
+// Explicit setup only. Never call this from the request handler.
 export async function initializeDatabase(db) {
   const tableStmts = TABLES.map(sql => db.prepare(sql));
   await db.batch(tableStmts);
-  try {
-    await db.prepare('ALTER TABLE medicines ADD COLUMN reorder_level INTEGER DEFAULT 10').run();
-  } catch {}
-
-  const catIdMap = {};
-  const catStmts = medicineCategories.map(cat => {
-    catIdMap[cat.name] = null;
-    return db.prepare(`INSERT OR IGNORE INTO medicine_categories (name, description) VALUES (?, ?)`)
-      .bind(cat.name, cat.description);
-  });
-  await db.batch(catStmts);
-
-  const catRows = await db.prepare(`SELECT id, name FROM medicine_categories`).all();
-  if (catRows.results) {
-    for (const row of catRows.results) {
-      catIdMap[row.name] = row.id;
-    }
-  }
-
-  const userStmts = SEED_USERS.map(u =>
-    db.prepare(`INSERT OR IGNORE INTO users (username, email, password, full_name, role, phone, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .bind(...u)
-  );
-  userStmts.push(
-    db.prepare(`INSERT OR IGNORE INTO branches (name, address, phone, is_active) VALUES (?, ?, ?, ?)`)
-      .bind('Main Branch', 'Kenyatta Avenue, Nairobi', '+254700000000', 1)
-  );
-  await db.batch(userStmts);
-
-  const medStmts = kenyanMedicines.map(med => {
-    const categoryId = catIdMap[med.category] || null;
-    const barcode = med.brand_name.replace(/\s+/g, '').substring(0, 8).toUpperCase() + Math.floor(Math.random() * 9000 + 1000);
-    return db.prepare(
-      `INSERT OR IGNORE INTO medicines (brand_name, generic_name, strength, dosage_form, category_id, manufacturer, unit, default_selling_price, purchase_price, vat_rate, prescription_required, controlled_drug, storage_requirements, alternative_brands, is_active, barcode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 16, ?, ?, ?, ?, 1, ?)`
-    ).bind(
-      med.brand_name, med.generic_name, med.strength || null, med.dosage_form || null,
-      categoryId, med.manufacturer || null, med.unit || 'tablet',
-      med.default_selling_price || 0, (med.default_selling_price || 0) * 0.7,
-      med.prescription_required ? 1 : 0, med.controlled_drug ? 1 : 0,
-      med.storage_requirements || null, med.alternative_brands || null, barcode
-    );
-  });
-  await db.batch(medStmts);
 }

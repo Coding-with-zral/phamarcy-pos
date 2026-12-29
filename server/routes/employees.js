@@ -106,6 +106,7 @@ export async function employeeRoutes(request, env, path, db) {
     const body = await request.json().catch(() => ({}));
     const { username, password: rawPassword, full_name, role, email, phone } = body;
 
+    if (role && (!['admin', 'manager', 'pharmacist', 'cashier'].includes(role) || (authUser.role === 'manager' && ['admin', 'manager'].includes(role)))) return json({ error: 'Forbidden role' }, 403);
     if (!username || !rawPassword || !full_name) {
       return json({ error: 'username, password, and full_name are required' }, 400);
     }
@@ -148,13 +149,15 @@ export async function employeeRoutes(request, env, path, db) {
       return json({ error: 'Invalid ID' }, 400);
     }
 
-    const existing = await first(db, 'SELECT id FROM users WHERE id = ?', [id]);
+    const existing = await first(db, 'SELECT id, role FROM users WHERE id = ?', [id]);
     if (!existing) {
       return json({ error: 'Employee not found' }, 404);
     }
 
     const body = await request.json().catch(() => ({}));
     const { full_name, role, email, phone, is_active } = body;
+    if (role && !['admin','manager','pharmacist','cashier'].includes(role)) return json({error:'Invalid role'}, 400);
+    if (authUser.role === 'manager' && (['admin','manager'].includes(existing.role) || ['admin','manager'].includes(role))) return json({error:'Forbidden'},403);
 
     const now = new Date().toISOString();
     await run(
@@ -194,11 +197,12 @@ export async function employeeRoutes(request, env, path, db) {
       return json({ error: 'Invalid ID' }, 400);
     }
 
-    const existing = await first(db, 'SELECT id FROM users WHERE id = ?', [id]);
+    const existing = await first(db, 'SELECT id, role FROM users WHERE id = ?', [id]);
     if (!existing) {
       return json({ error: 'Employee not found' }, 404);
     }
 
+    if (authUser.role === 'manager' && ['admin','manager'].includes(existing.role)) return json({error:'Forbidden'},403);
     if (id === authUser.id) {
       return json({ error: 'Cannot deactivate yourself' }, 400);
     }

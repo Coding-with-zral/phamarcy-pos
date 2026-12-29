@@ -1,31 +1,25 @@
 name: Continuous Integration
-
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
-
+    branches: [main, master]
+permissions:
+  contents: read
 jobs:
   validate-and-build:
-    name: Build & Test
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Typecheck TypeScript
-        run: npx tsc --noEmit
-
-      - name: Build Production Assets
-        run: npm run build
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: node --test tests/worker-security.test.mjs
+      - run: npm run build
+      - name: Bundle Worker without deploying
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --yes wrangler@4.54.0 deploy --dry-run --outdir /tmp/pharmacy-worker

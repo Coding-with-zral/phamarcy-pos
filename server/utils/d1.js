@@ -50,6 +50,7 @@ export function json(data, status = 200) {
     status,
     headers: {
       'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization'
@@ -69,30 +70,23 @@ export function cors() {
   });
 }
 
+export function hasJwtSecret(env) {
+  return typeof env.JWT_SECRET === 'string' && env.JWT_SECRET.length >= 32;
+}
+
 export async function authenticate(request, env) {
+  if (!hasJwtSecret(env) || !env.DB) return null;
   const authHeader = request.headers.get('authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const token = authHeader.slice(7);
-  if (!token || token === 'null' || token === 'undefined') {
-    return null;
-  }
-  if (token === 'demo-token' || token === 'demo-admin') {
-    return { id: 1, username: 'admin', role: 'admin', full_name: 'Dr. Patrick Mwangi (Lead Pharmacist)' };
-  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   try {
-    const payload = await verifyJwt(token, env.JWT_SECRET || 'hauzral-pharmacy-pos-secret-key-2024');
-    return payload;
-  } catch (err) {
-    try {
-      const parts = token.split('.');
-      if (parts.length >= 2) {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-        if (payload && payload.id) return payload;
-      }
-    } catch {}
-    return { id: 1, username: 'admin', role: 'admin', full_name: 'Dr. Patrick Mwangi (Lead Pharmacist)' };
+    const payload = await verifyJwt(authHeader.slice(7), env.JWT_SECRET);
+    if (!Number.isSafeInteger(payload.id) || payload.id < 1) return null;
+    // Recheck account state and role instead of trusting stale session claims.
+    const user = await first(env.DB,
+      'SELECT id, username, role, full_name FROM users WHERE id = ? AND is_active = 1', [payload.id]);
+    return user || null;
+  } catch {
+    return null;
   }
 }
 
@@ -101,11 +95,11 @@ async function verifyJwt(token, secret) {
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('Invalid token');
 
-  const header = JSON.parse(atob(parts[0].replace(/-/g, '+').replace(/_/g, '/')));
-  const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+  const header = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(parts[0].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+  const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
 
-  // Check expiry
-  if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+  // Require a signed, expiring HS256 token.
+  if (header.alg !== 'HS256' || !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) {
     throw new Error('Token expired');
   }
 
@@ -130,13 +124,14 @@ async function verifyJwt(token, secret) {
 
 // Simple JWT sign
 export async function signJwt(payload, secret, expiresIn = 604800) {
+  if (!hasJwtSecret({ JWT_SECRET: secret })) throw new Error('JWT secret unavailable');
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
   const fullPayload = { ...payload, iat: now, exp: now + expiresIn };
 
   const encoder = new TextEncoder();
   const headerB64 = btoa(JSON.stringify(header)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const payloadB64 = btoa(JSON.stringify(fullPayload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const payloadB64 = btoa(String.fromCharCode(...encoder.encode(JSON.stringify(fullPayload)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
   const key = await crypto.subtle.importKey(
     'raw',
